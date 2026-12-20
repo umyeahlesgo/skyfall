@@ -1,0 +1,131 @@
+"""The Rust gate's parity fixture still says what this Python gate does.
+
+clients/brain/gate/tests/fixtures/gate_cases.json holds the Python gate's
+verdicts for every rule-layer input of the test suite and more; the Rust gate
+(clients/brain/gate/tests/parity.rs) must give the same ones. This test runs
+each case through the Python gate again, so a change to the Python rules
+fails here until the fixture is regenerated (dev repo: `make
+parity-fixtures`). A Python gate fix need not wait for the Rust port: after
+regenerating, `make test-gate-parity` prints each case where Python is now
+stricter; list them in clients/brain/gate/tests/pending_rust.json with the
+PR number, and they leave the list when the Rust gate follows. The code point sweeps depend on
+the Unicode tables, so each code point is checked when this Python reads it
+the way the fixture's Python (3.13, the brain the DMG ships) did.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+
+from brain_host import as_brain_host
+
+from freefall.commands import Command
+from freefall.safety import gate as g
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "clients/brain/gate/tests/fixtures/gate_cases.json"
+PYCLASS = ROOT / "clients/brain/gate/src/pyclass.rs"
+REGENERATE = (
+    "regenerate the fixture (dev repo: make parity-fixtures), then make test-gate-parity and list"
+    " the cases where Python is now stricter in clients/brain/gate/tests/pending_rust.json"
+)
+
+
+@lru_cache(maxsize=1)
+def fixture() -> dict:
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+def _gate(platform: str, gate_held: list[str], mode: str) -> g.SafetyGate:
+    gate = g.SafetyGate(platform=platform, mode=mode)
+    gate.held = set(gate_held)
+    return gate
+
+
+def _command(c: dict) -> Command:
+    return Command(c["verb"], {k: v for k, v in c.items() if k != "verb"}, raw="")
+
+
+def test_every_text_gets_the_same_deny_verdicts():
+    bad = []
+    for case in fixture()["texts"]:
+        text, flags = case[0], case[1]
+        n = g.normalize_for_deny(text)
+        want_n = case[2] if len(case) > 2 else text
+        got = int(bool(g.DENY_TEXT.search(n))) | int(bool(g.WINDOWS_DENY_TEXT.search(text))) << 1
+        if n != want_n or got != flags:
+            bad.append((text, flags, got))
+    assert not bad, f"{len(bad)} texts changed verdict; {REGENERATE}: {bad[:5]}"
+    assert len(fixture()["texts"]) > 5_000
+
+
+def test_every_rule_case_gets_the_same_verdict(monkeypatch):
+    # The rule layer reads parsed commands only, so the brain's own OS does
+    # not change a verdict; each gate is still built under a matching host.
+    bad = []
+    for c in sorted(fixture()["cases"], key=lambda c: c["p"]):
+        p, gh, cmd, h = c["p"], c.get("g", []), c["c"], c.get("h", [])
+        as_brain_host(monkeypatch, p)
+        v = _gate(p, gh, "mutating").rule_check(_command(cmd), list(h))
+        got = None if v is None else [v.action, v.reason]
+        r = int(_gate(p, gh, "mutating").needs_risk_check(_command(cmd), list(h)))
+        o = int(_gate(p, gh, "off").needs_risk_check(_command(cmd), list(h)))
+        if [got, r, o] != [c["v"], c["r"], c["o"]]:
+            bad.append((c, got, r, o))
+    assert not bad, f"{len(bad)} cases changed; {REGENERATE}: {bad[:5]}"
+
+
+def _rust_raw(name: str) -> str:
+    src = PYCLASS.read_text(encoding="utf-8")
+    m = re.search(rf'pub const {name}: &str = r(#+)"(.*?)"\1;', src, re.S)
+    assert m, name
+    return m.group(2)
+
+
+def test_the_rust_gate_compiles_the_python_patterns():
+    assert _rust_raw("DENY_TEXT") == g.DENY_TEXT.pattern
+    assert _rust_raw("WINDOWS_DENY_TEXT") == g.WINDOWS_DENY_TEXT.pattern
+
+
+def _members(ranges) -> set[int]:
+    return {cp for a, b in ranges for cp in range(a, b + 1)}
+
+
+def test_code_point_sweeps_are_unchanged():
+    """Every sweep, on any Python: a code point is compared only when this
+    Python reads it the way the fixture's Python did (word and space
+    characters, the case folding of every letter), since the Unicode tables differ between
+    Python versions."""
+    f = fixture()
+    assert len(f["sweeps"]) >= 39 and len(f["fold"]) >= 27
+    word, space = _members(f["classes"]["word"]), _members(f["classes"]["space"])
+    folds = {pat: (re.compile(pat, re.I), _members(r)) for pat, r in f["fold"].items()}
+
+    def same_tables(cp: int) -> bool:
+        ch = chr(cp)
+        if bool(re.fullmatch(r"\w", ch)) != (cp in word) or bool(re.fullmatch(r"\s", ch)) != (cp in space):
+            return False
+        return all(bool(rx.fullmatch(ch)) == (cp in members) for rx, members in folds.values())
+
+    cps = [cp for a, b in f["domain"] for cp in range(a, b + 1)]
+    checked = [(i, cp) for i, cp in enumerate(cps) if same_tables(cp)]
+    assert len(checked) > 0.95 * len(cps), "this Python reads too many code points differently"
+    for s in f["sweeps"]:
+        want = s["deny"]
+        for i, cp in checked:
+            t = s["template"].replace("{}", chr(cp))
+            hit = g.WINDOWS_DENY_TEXT.search(t) if s["windows"] else g.DENY_TEXT.search(g.normalize_for_deny(t))
+            assert bool(hit) == bool(int(want[i // 4], 16) >> (i % 4) & 1), (s["template"], hex(cp))
+
+
+def test_probes_and_fuzz_get_the_same_verdicts():
+    f = fixture()
+    assert len(f["probes"]) >= 30 and len(f["fuzz"]["cases"]) >= 5_000
+    for case in f["probes"] + f["fuzz"]["cases"]:
+        text, flags = case[0], case[1]
+        n = g.normalize_for_deny(text)
+        got = int(bool(g.DENY_TEXT.search(n))) | int(bool(g.WINDOWS_DENY_TEXT.search(text))) << 1
+        assert (n, got) == (case[2] if len(case) > 2 else text, flags), text

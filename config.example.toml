@@ -1,0 +1,52 @@
+# Skyfall (Freefall) recommended defaults
+# Copy to: ~/.config/freefall/config.toml
+#
+# API keys are NOT stored here — add your GEMINI_API_KEY inside Freefall.app Settings
+# (saved securely in macOS Keychain) or export GEMINI_API_KEY in your shell.
+
+# Two-tier planner: fast Flash-Lite primary + Helium automatic escalation
+provider = "gemini:gemini-3.5-flash-lite"
+escalation_provider = "gemini:gemini-helium"
+grounder = "gemini:gemini-3.5-flash-lite"
+decider = "local"
+stt = "parakeet:v3"
+log_sessions = true
+
+# Faster capture, tighter inter-turn settle, and visual grounding
+max_turns = 16
+max_edge = 1024
+jpeg_quality = 60
+app_response_timeout_s = 0.8
+gemini_media_resolution = "MEDIA_RESOLUTION_MEDIUM"
+
+# Always-on local wake-word detection (Parakeet v3 runs 100% locally on Apple Silicon)
+# Swap "skyfall" for your own wake word if you prefer another name.
+always_listen = true
+allow_live_override = true
+wake_words = [
+  "hey skyfall",
+  "okay skyfall",
+  "ok skyfall",
+  "skyfall",
+  "hey sky fall",
+  "okay sky fall",
+  "ok sky fall",
+  "sky fall",
+  "hey sky for",
+  "hey sky full",
+  "ok sky full",
+  "okay sky full",
+]
+wake_followup_s = 10.0
+
+# Safety: only ask for confirmation before sending messages or spending money / billing actions.
+# Hands-free voice approval is enabled in Live mode ("Yes, do it" / "Send it" / "No").
+confirm_categories = ["send", "pay"]
+confirm_timeout_s = 0
+
+# Live mode tuning: silent on-screen reply card (no loud TTS) + snappy 400ms end-of-speech VAD
+live_speak = false
+live_silence_ms = 400
+live_idle_timeout_s = 0.0
+live_media_resolution = "MEDIA_RESOLUTION_MEDIUM"
+prewarm_http = true
